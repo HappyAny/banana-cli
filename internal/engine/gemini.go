@@ -3,22 +3,10 @@ package engine
 
 import (
 	"banana-cli/internal/picture"
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 )
 
-const Model = "gemini-nano-banana-3"
-const Endpoint = "https://generativelanguage.googleapis.com/v1beta/interactions"
-
-type Gemini struct {
-	Key       string
-	Transport http.RoundTripper
-}
 type part struct {
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
@@ -33,10 +21,7 @@ type response struct {
 	} `json:"steps"`
 }
 
-func (g Gemini) Generate(ctx context.Context, q Request) ([]byte, error) {
-	if g.Key == "" {
-		return nil, errors.New("没有 API Key，请运行 banana login --via api")
-	}
+func interactionsBody(q Request) ([]byte, error) {
 	parts := make([]part, 0, len(q.Inputs)+1)
 	for _, im := range q.Inputs {
 		parts = append(parts, part{Type: "image", MIME: im.Mime, Data: im.Data})
@@ -52,50 +37,11 @@ func (g Gemini) Generate(ctx context.Context, q Request) ([]byte, error) {
 	if q.Transparent {
 		format["background"] = "transparent"
 	}
-	payload, err := json.Marshal(map[string]any{"model": Model, "input": parts, "response_format": format, "store": false})
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, Endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("x-goog-api-key", g.Key)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Api-Revision", "2026-05-20")
-	req.Header.Set("Accept", "application/json")
-	client := http.Client{Transport: g.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	// Deliberately send a single POST. The service may have accepted a request
-	// even when an interrupted connection yields no response.
-	res, err := client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("Gemini API 连接中断，可能已计费，未重试")
-	}
-	defer res.Body.Close()
-	switch res.StatusCode {
-	case 401, 403:
-		return nil, errors.New("Gemini API 拒绝访问，请核对 API Key、地区、项目和计费设置")
-	case 429:
-		return nil, errors.New("Gemini API 超出配额或频率限制，未重试")
-	case 400:
-		return nil, errors.New("Gemini API 参数错误，请核对尺寸、比例与参考图")
-	}
-	if res.StatusCode >= 300 && res.StatusCode < 400 {
-		return nil, errors.New("已拒绝重定向，未转发 API Key")
-	}
-	if res.StatusCode != 200 {
-		return nil, fmt.Errorf("Gemini API 返回 HTTP %d，未重试", res.StatusCode)
-	}
-	const limit = picture.MaxBytes*4/3 + (8 << 20)
-	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(data) > limit {
-		return nil, errors.New("Gemini 响应过大或读取失败")
-	}
+	return json.Marshal(map[string]any{"model": q.Model, "input": parts, "response_format": format, "store": false})
+}
+func interactionsResult(data []byte) ([]byte, error) {
 	var answer response
-	if err = json.Unmarshal(data, &answer); err != nil {
+	if err := json.Unmarshal(data, &answer); err != nil {
 		return nil, errors.New("Gemini 响应格式无效")
 	}
 	if answer.Status != "" && answer.Status != "completed" {
@@ -114,4 +60,60 @@ func (g Gemini) Generate(ctx context.Context, q Request) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("响应没有可用图片，未写入输出文件")
+}
+
+func nativeBody(q Request) ([]byte, error) {
+	parts := make([]any, 0, len(q.Inputs)+1)
+	for _, im := range q.Inputs {
+		parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": im.Mime, "data": im.Data}})
+	}
+	parts = append(parts, map[string]string{"text": q.Prompt})
+	image := map[string]string{}
+	if q.Size != "" {
+		image["imageSize"] = q.Size
+	}
+	if q.Ratio != "" {
+		image["aspectRatio"] = q.Ratio
+	}
+	if q.Transparent {
+		image["background"] = "TRANSPARENT"
+	}
+	config := map[string]any{"responseModalities": []string{"TEXT", "IMAGE"}}
+	if len(image) > 0 {
+		config["imageConfig"] = image
+	}
+	return json.Marshal(map[string]any{
+		"contents":         []any{map[string]any{"role": "user", "parts": parts}},
+		"generationConfig": config,
+	})
+}
+func nativeResult(data []byte) ([]byte, error) {
+	type blob struct{ Data []byte }
+	var res struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Thought bool
+					Inline  blob `json:"inlineData"`
+					Snake   blob `json:"inline_data"`
+				}
+			}
+		}
+	}
+	if json.Unmarshal(data, &res) != nil {
+		return nil, errors.New("Gemini generateContent 响应格式无效")
+	}
+	for _, candidate := range res.Candidates {
+		for _, part := range candidate.Content.Parts {
+			if part.Thought {
+				continue
+			}
+			for _, b := range []blob{part.Inline, part.Snake} {
+				if len(b.Data) > 0 && len(b.Data) <= picture.MaxBytes {
+					return b.Data, nil
+				}
+			}
+		}
+	}
+	return nil, errors.New("响应中没有可用的 Gemini inlineData 图片")
 }

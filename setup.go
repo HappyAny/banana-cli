@@ -60,7 +60,7 @@ func (a *app) loginCommand() *cobra.Command {
 			if !a.terminal() || a.json {
 				return bad("请在终端输入密钥或使用 --key-stdin 管道")
 			}
-			fmt.Fprint(a.errout, "输入 Gemini API Key（不回显）> ")
+			fmt.Fprintf(a.errout, "%s  %s\n输入该服务的 API Key（不回显）> ", a.provider, a.target.BaseURL)
 			data, e = term.ReadPassword(int(a.in.(*os.File).Fd()))
 			fmt.Fprintln(a.errout)
 		}
@@ -71,18 +71,18 @@ func (a *app) loginCommand() *cobra.Command {
 		if len(data) >= 4100 {
 			return bad("密钥输入过长")
 		}
-		if e = local.SaveKey(a.home, data, replace); e != nil {
+		if e = a.credential.Save(data, replace); e != nil {
 			return e
 		}
-		message := "已使用 Windows DPAPI 加密保存 API Key。未联网验证，未切换默认后端。"
-		if os.Getenv("GEMINI_API_KEY") != "" {
-			message += " 环境变量 GEMINI_API_KEY 仍优先。"
+		message := a.provider + "  已使用 Windows DPAPI 加密保存 API Key。未联网验证，未切换默认后端。"
+		if os.Getenv(a.credential.Env) != "" {
+			message += " 环境变量 " + a.credential.Env + " 仍优先。"
 		}
-		return a.print(map[string]any{"saved": true, "validated": false, "via": "api"}, message)
+		return a.print(map[string]any{"saved": true, "validated": false, "via": "api", "provider": a.provider}, message)
 	})
 	c.Flags().BoolVar(&noBrowser, "no-browser", false, "由官方客户端打印授权网址，不自动启动浏览器")
-	c.Flags().BoolVar(&stdin, "key-stdin", false, "通过管道从安全工具传入 Gemini API Key")
-	c.Flags().BoolVar(&replace, "replace", false, "明确更新本机保存的 Gemini API Key")
+	c.Flags().BoolVar(&stdin, "key-stdin", false, "通过管道从安全工具传入该服务的 API Key")
+	c.Flags().BoolVar(&replace, "replace", false, "明确更新该服务的本地 API Key")
 	return c
 }
 func (a *app) logoutCommand() *cobra.Command {
@@ -91,10 +91,10 @@ func (a *app) logoutCommand() *cobra.Command {
 		if a.via != "api" {
 			return bad("请直接运行 agy logout 退出官方账号，Banana 不管理官方登录")
 		}
-		if e := a.confirm(yes, "移除本机加密保存的 API Key，不影响环境变量"); e != nil {
+		if e := a.confirm(yes, "移除 "+a.provider+" 本机加密保存的 API Key，不影响环境变量"); e != nil {
 			return e
 		}
-		if e := local.ClearKey(a.home); e != nil {
+		if e := a.credential.Clear(); e != nil {
 			return e
 		}
 		return a.print(map[string]bool{"removed": true}, "本地密钥已移除。环境变量和服务端密钥不受影响。")
@@ -114,24 +114,26 @@ func (a *app) doctorCommand() *cobra.Command {
 				state = "无法读取版本，请检查 agy.exe"
 			}
 		}
-		key := "未设置"
-		if os.Getenv("GEMINI_API_KEY") != "" {
-			key = "GEMINI_API_KEY"
-		} else if _, e := os.Stat(local.KeyPath(a.home)); e == nil {
-			key = "Windows DPAPI 文件"
-		}
+		key := a.credential.Source()
 		info := map[string]any{"version": version, "via": a.via, "home": a.home, "agy_path": exe, "agy_version": agyVersion, "api_key_source": key, "history": a.config.History, "store_prompts": a.config.StorePrompts}
-		return a.print(info, fmt.Sprintf("Banana CLI  %s  ·  Windows x64\n当前后端    %s\n官方 agy    %s\nAPI Key     %s\n配置目录    %s\n记录历史    %t    保存提示词  %t\n未访问云端。用 agy login --status 检查官方登录状态。", version, a.via, state, key, clean(a.home), a.config.History, a.config.StorePrompts))
+		info["provider"], info["api_model"], info["base_url"] = a.provider, a.apiModel(""), a.target.BaseURL
+		return a.print(info, fmt.Sprintf("Banana CLI  %s  ·  Windows x64\n当前后端    %s\n官方 agy    %s\nAPI 服务    %s  %s  %s\nAPI Key     %s\n配置目录    %s\n记录历史    %t    保存提示词  %t\n未访问云端。用 agy login --status 检查官方登录状态。", version, a.via, state, a.provider, a.apiModel(""), a.target.BaseURL, key, clean(a.home), a.config.History, a.config.StorePrompts))
 	})
 }
 func (a *app) configCommand() *cobra.Command {
 	show := func(_ []string) error {
 		c := a.config
-		return a.print(c, fmt.Sprintf("%s\nvia            %s\ntimeout        %s\nhistory        %t\nstore_prompts  %t\nlogs           %t\noutput_dir     %s\nagy_path       %s", clean(filepath.Join(a.home, "config.toml")), c.Via, c.Timeout, c.History, c.StorePrompts, c.Logs, clean(c.OutputDir), clean(c.AgyPath)))
+		target, _ := c.Lookup(c.Provider)
+		model := effectiveModel("", target, c)
+		display := struct {
+			local.Config
+			Effective string `json:"api_model"`
+		}{c, model}
+		return a.print(display, fmt.Sprintf("%s\nvia            %s\nprovider       %s\nmodel          %s\nAPI 生效模型   %s\nsize           %s\nratio          %s\ntimeout        %s\nhistory        %t\nstore_prompts  %t\nlogs           %t\noutput_dir     %s\nagy_path       %s", clean(filepath.Join(a.home, "config.toml")), c.Via, c.Provider, optional(c.Model, "auto"), model, optional(c.Size, "auto"), optional(c.Ratio, "auto"), c.Timeout, c.History, c.StorePrompts, c.Logs, clean(c.OutputDir), clean(c.AgyPath)))
 	}
 	c := command("config", "查看或修改配置", 0, 0, show)
-	c.Long = "选项有 via、timeout、history、store_prompts、logs、output_dir 和 agy_path。路径使用绝对路径。"
-	c.Example = "  banana config set timeout 8m\n  banana config set history false\n  banana config set via agy"
+	c.Long = "选项有 via、provider、model、size、ratio、timeout、history、store_prompts、logs、output_dir 和 agy_path。路径使用绝对路径。model、size、ratio 可设为 auto 以清除默认值。"
+	c.Example = "  banana config set model nb3\n  banana config set size 4K\n  banana config set ratio 16:9\n  banana config set via agy"
 	c.AddCommand(command("set <选项> <值>", "仅更改一个配置项", 2, 2, func(v []string) error {
 		cfg, e := local.Set(a.home, v[0], v[1])
 		if e != nil {
@@ -157,7 +159,7 @@ func (a *app) historyCommand() *cobra.Command {
 			b.WriteString("暂无图片记录。")
 		}
 		for _, r := range rows {
-			fmt.Fprintf(&b, "#%-5d %s  %-4s  %dx%d  %s\n", r.ID, r.When, r.Via, r.Width, r.Height, clean(r.Output))
+			fmt.Fprintf(&b, "#%-5d %s  %-4s  %dx%d  %s\n", r.ID, r.When, clean(optional(r.Provider, r.Via)), r.Width, r.Height, clean(r.Output))
 		}
 		return a.print(rows, b.String())
 	})
@@ -173,6 +175,9 @@ func (a *app) historyCommand() *cobra.Command {
 		}
 		r := rows[0]
 		text := fmt.Sprintf("#%d  %s  %s  %s  %dx%d\n%s\nSHA-256  %s", r.ID, r.When, r.Via, r.Kind, r.Width, r.Height, clean(r.Output), r.Hash)
+		if r.Provider != "" {
+			text += "\nAPI 服务  " + clean(r.Provider) + "  请求模型  " + clean(r.Model)
+		}
 		if r.Prompt != "" {
 			text += "\n提示词  " + clean(r.Prompt)
 		}

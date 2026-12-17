@@ -37,7 +37,7 @@ func mustWrite(t *testing.T, path string, b []byte) {
 func TestMain(m *testing.M) {
 	if v := os.Getenv("BANANA_TEST_AGENT"); v != "" && len(os.Args) > 1 {
 		args := os.Args[1:]
-		if os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("BANANA_HOME") != "" || slices.Contains(args, "--dangerously-skip-permissions") {
+		if os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("BANANA_API_KEY_TEST") != "" || os.Getenv("BANANA_HOME") != "" || slices.Contains(args, "--dangerously-skip-permissions") {
 			os.Exit(3)
 		}
 		switch args[0] {
@@ -66,6 +66,9 @@ func TestMain(m *testing.M) {
 		if v == "quota" {
 			fmt.Fprintln(os.Stderr, "resource_exhausted PRIVATE_MARKER")
 			os.Exit(20)
+		}
+		if v == "preference" && (!strings.Contains(args[1], `"preferred_image_model":"gemini-3-pro-image"`) || slices.Contains(args, "--model")) {
+			os.Exit(17)
 		}
 		if v == "timeout" {
 			time.Sleep(12 * time.Second)
@@ -116,6 +119,7 @@ func TestMain(m *testing.M) {
 }
 func useAgent(t *testing.T) string {
 	dir := isolated(t)
+	t.Setenv("BANANA_API_KEY_TEST", "dummy-secret-relay")
 	self, e := os.Executable()
 	if e != nil {
 		t.Fatal(e)

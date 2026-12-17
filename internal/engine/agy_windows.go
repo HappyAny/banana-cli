@@ -45,6 +45,9 @@ func (a Antigravity) command(ctx context.Context, args ...string) *exec.Cmd {
 	// Avoid handing a separately billed Gemini key to a child process.
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(strings.ToUpper(k), "BANANA_API_KEY_") {
+			continue
+		}
 		switch strings.ToUpper(k) {
 		case "GEMINI_API_KEY", "GOOGLE_API_KEY", "AUTODL_TOKEN", "BANANA_HOME", "BANANA_AGY", "GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT":
 			continue
@@ -127,7 +130,11 @@ func (a Antigravity) Generate(ctx context.Context, q Request) ([]byte, error) {
 		}
 		files = append(files, name)
 	}
-	brief, _ := json.Marshal(map[string]any{"description": q.Prompt, "edit": q.Edit, "reference_files": files, "aspect_ratio": q.Ratio, "size": q.Size, "transparent": q.Transparent})
+	fields := map[string]any{"description": q.Prompt, "edit": q.Edit, "reference_files": files, "aspect_ratio": q.Ratio, "size": q.Size, "transparent": q.Transparent}
+	if q.Model != "" {
+		fields["preferred_image_model"] = q.Model
+	}
+	brief, _ := json.Marshal(fields)
 	if len(brief) > 18000 {
 		return nil, errors.New("给 agy 的描述过长，请缩短提示词")
 	}

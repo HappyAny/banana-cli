@@ -2,6 +2,7 @@
 package local
 
 import (
+	"banana-cli/internal/catalog"
 	"errors"
 	"fmt"
 	"os"
@@ -14,13 +15,18 @@ import (
 )
 
 type Config struct {
-	Via          string `toml:"via" json:"via"`
-	Timeout      string `toml:"timeout" json:"timeout"`
-	OutputDir    string `toml:"output_dir" json:"output_dir"`
-	History      bool   `toml:"history" json:"history"`
-	StorePrompts bool   `toml:"store_prompts" json:"store_prompts"`
-	Logs         bool   `toml:"logs" json:"logs"`
-	AgyPath      string `toml:"agy_path" json:"agy_path"`
+	Provider     string                      `toml:"provider" json:"provider"`
+	Model        string                      `toml:"model,omitempty" json:"model,omitempty"`
+	Size         string                      `toml:"size,omitempty" json:"size,omitempty"`
+	Ratio        string                      `toml:"ratio,omitempty" json:"ratio,omitempty"`
+	Providers    map[string]catalog.Provider `toml:"providers,omitempty" json:"providers,omitempty"`
+	Via          string                      `toml:"via" json:"via"`
+	Timeout      string                      `toml:"timeout" json:"timeout"`
+	OutputDir    string                      `toml:"output_dir" json:"output_dir"`
+	History      bool                        `toml:"history" json:"history"`
+	StorePrompts bool                        `toml:"store_prompts" json:"store_prompts"`
+	Logs         bool                        `toml:"logs" json:"logs"`
+	AgyPath      string                      `toml:"agy_path" json:"agy_path"`
 }
 
 func Home() (string, error) {
@@ -39,7 +45,7 @@ func Home() (string, error) {
 }
 
 func Load(dir string) (Config, error) {
-	c := Config{Via: "agy", Timeout: "5m", History: true}
+	c := Config{Via: "agy", Timeout: "5m", History: true, Provider: "google", Providers: map[string]catalog.Provider{}}
 	b, e := os.ReadFile(filepath.Join(dir, "config.toml"))
 	if os.IsNotExist(e) {
 		return c, nil
@@ -53,7 +59,29 @@ func Load(dir string) (Config, error) {
 	return c, c.Validate()
 }
 
+func (c Config) Lookup(name string) (catalog.Provider, bool) {
+	if name == "google" {
+		return catalog.Google(), true
+	}
+	p, ok := c.Providers[name]
+	return p, ok
+}
 func (c Config) Validate() error {
+	for name, p := range c.Providers {
+		if !catalog.ValidName(name) || name == "google" {
+			return errors.New("无效或保留的 provider 名称")
+		}
+		if e := p.Normalize(); e != nil {
+			return e
+		}
+		c.Providers[name] = p
+	}
+	if _, ok := c.Lookup(c.Provider); !ok {
+		return errors.New("找不到默认 provider，请查看 banana provider list")
+	}
+	if !catalog.ValidModel(c.Model) || !catalog.ValidSize(c.Size) || !catalog.ValidRatio(c.Ratio) {
+		return errors.New("模型、尺寸或比例无效，请查看 banana models")
+	}
 	if c.Via != "agy" && c.Via != "api" {
 		return errors.New("via 只支持 agy 或 api")
 	}
@@ -70,15 +98,22 @@ func (c Config) Validate() error {
 }
 
 func Set(dir, key, value string) (Config, error) {
-	var c Config
-	path := filepath.Join(dir, "config.toml")
-	e := Locked(path, func() error {
-		var e error
-		c, e = Load(dir)
-		if e != nil {
-			return e
-		}
+	return Update(dir, func(c *Config) error {
 		switch key {
+		case "provider":
+			c.Provider = strings.ToLower(value)
+		case "model":
+			c.Model = value
+			if value == "auto" {
+				c.Model = ""
+			}
+		case "size":
+			c.Size = catalog.Size(value)
+		case "ratio":
+			c.Ratio = value
+			if value == "auto" {
+				c.Ratio = ""
+			}
 		case "via":
 			c.Via = value
 		case "timeout":
@@ -102,6 +137,22 @@ func Set(dir, key, value string) (Config, error) {
 			}
 		default:
 			return fmt.Errorf("不支持配置项 %q", key)
+		}
+		return nil
+	})
+}
+
+func Update(dir string, edit func(*Config) error) (Config, error) {
+	var c Config
+	path := filepath.Join(dir, "config.toml")
+	e := Locked(path, func() error {
+		var e error
+		c, e = Load(dir)
+		if e != nil {
+			return e
+		}
+		if e = edit(&c); e != nil {
+			return e
 		}
 		if e = c.Validate(); e != nil {
 			return e

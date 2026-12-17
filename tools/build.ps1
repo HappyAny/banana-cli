@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
+param([string]$OutputDir = 'dist')
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitOperatingSystem) { throw 'Build on Windows x64' }
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$dist = Join-Path $root 'dist'
+$dist = [IO.Path]::GetFullPath($OutputDir, $root)
 $stage = Join-Path $root ('build\pack-' + [guid]::NewGuid().ToString('N'))
 $name = 'banana-windows-x64'
 $payload = Join-Path $stage $name

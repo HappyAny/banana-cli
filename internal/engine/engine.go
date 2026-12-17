@@ -9,11 +9,12 @@ import (
 )
 
 type Request struct {
-	Prompt      string
-	Edit        bool
-	Inputs      []picture.Input
-	Ratio, Size string
-	Transparent bool
+	Prompt                 string
+	Model, Pixels, Quality string
+	Edit                   bool
+	Inputs                 []picture.Input
+	Ratio, Size            string
+	Transparent            bool
 }
 type Generator interface {
 	Generate(context.Context, Request) ([]byte, error)

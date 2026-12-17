@@ -130,4 +130,28 @@ func TestPortableExecutable(t *testing.T) {
 		t.Fatal("cross-process DPAPI")
 	}
 	run("", "logout", "--via", "api", "--yes")
+	run("", "config", "set", "size", "2K")
+	run("", "config", "set", "ratio", "16:9")
+	run("", "provider", "add", "portable", "--type", "openai", "--base-url", "https://images.example/v1", "--model", "example/image-v2")
+	run("", "provider", "use", "portable")
+	t.Setenv(providerEnv(t, "portable"), "")
+	run(key, "login", "--provider", "portable", "--key-stdin")
+	if s := run("", "provider", "show", "portable", "--json"); !strings.Contains(s, "DPAPI") || strings.Contains(s, key) {
+		t.Fatal("key source")
+	}
+	if s := run("", "draw", "测试", "--via", "api", "--dry-run", "--json"); !strings.Contains(s, "2048x1152") || !strings.Contains(s, "images.example/v1/images/generations") || !strings.Contains(s, "example/image-v2") {
+		t.Fatal(s)
+	}
+	if s := run("", "edit", "中文 目录/初稿.png", "变色", "--provider", "portable", "--size", "1024x1536", "--dry-run"); !strings.Contains(s, "/v1/images/edits") || !strings.Contains(s, "1024x1536") {
+		t.Fatal(s)
+	}
+	if s := run("", "draw", "测试", "--provider", "google", "--dry-run", "--json"); !strings.Contains(s, "generativelanguage.googleapis.com") || strings.Contains(s, "example/image-v2") {
+		t.Fatal(s)
+	}
+	t.Setenv("BANANA_TEST_AGENT", "preference")
+	if s := run("", "draw", "测试", "--model", "pro", "--json", "-o", "偏好.png"); !strings.Contains(s, "model_preference") || strings.Contains(s, `"model":`) {
+		t.Fatal(s)
+	}
+	run("", "logout", "--provider", "portable", "--yes")
+	run("", "provider", "remove", "portable")
 }

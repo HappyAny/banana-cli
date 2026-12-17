@@ -11,15 +11,17 @@ import (
 )
 
 type Record struct {
-	ID     int64  `json:"id"`
-	When   string `json:"created"`
-	Via    string `json:"via"`
-	Kind   string `json:"action"`
-	Output string `json:"output"`
-	Prompt string `json:"prompt,omitempty"`
-	Hash   string `json:"sha256"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	ID       int64  `json:"id"`
+	When     string `json:"created"`
+	Via      string `json:"via"`
+	Kind     string `json:"action"`
+	Output   string `json:"output"`
+	Prompt   string `json:"prompt,omitempty"`
+	Hash     string `json:"sha256"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
 }
 
 const table = `CREATE TABLE IF NOT EXISTS images (
@@ -57,12 +59,30 @@ func RecordImage(dir string, r Record) (int64, error) {
 		return 0, e
 	}
 	defer db.Close()
-	result, e := db.Exec("INSERT INTO images (created,via,kind,file,prompt,hash,width,height) VALUES(?,?,?,?,?,?,?,?)",
+	tx, e := db.Begin()
+	if e != nil {
+		return 0, e
+	}
+	defer tx.Rollback()
+	result, e := tx.Exec("INSERT INTO images (created,via,kind,file,prompt,hash,width,height) VALUES(?,?,?,?,?,?,?,?)",
 		time.Now().Format(time.RFC3339), r.Via, r.Kind, r.Output, r.Prompt, r.Hash, r.Width, r.Height)
 	if e != nil {
 		return 0, e
 	}
-	return result.LastInsertId()
+	id, e := result.LastInsertId()
+	if e != nil {
+		return 0, e
+	}
+	if r.Provider != "" {
+		// Keep the original images table usable by older portable versions.
+		if _, e = tx.Exec("CREATE TABLE IF NOT EXISTS image_api (image_id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL)"); e != nil {
+			return 0, e
+		}
+		if _, e = tx.Exec("INSERT INTO image_api VALUES(?,?,?)", id, r.Provider, r.Model); e != nil {
+			return 0, e
+		}
+	}
+	return id, tx.Commit()
 }
 func History(dir string, id int64, limit int) ([]Record, error) {
 	data := make([]Record, 0)
@@ -72,14 +92,22 @@ func History(dir string, id int64, limit int) ([]Record, error) {
 	}
 	if db != nil {
 		defer db.Close()
-		rows, e := db.Query("SELECT id,created,via,kind,file,prompt,hash,width,height FROM images WHERE ?=0 OR id=? ORDER BY id DESC LIMIT ?", id, id, limit)
+		var hasAPI bool
+		if e = db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='image_api')").Scan(&hasAPI); e != nil {
+			return nil, e
+		}
+		extra := "'','' FROM images"
+		if hasAPI {
+			extra = "coalesce(provider,''),coalesce(model,'') FROM images LEFT JOIN image_api ON id=image_id"
+		}
+		rows, e := db.Query("SELECT id,created,via,kind,file,prompt,hash,width,height,"+extra+" WHERE ?=0 OR id=? ORDER BY id DESC LIMIT ?", id, id, limit)
 		if e != nil {
 			return nil, e
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var r Record
-			if e = rows.Scan(&r.ID, &r.When, &r.Via, &r.Kind, &r.Output, &r.Prompt, &r.Hash, &r.Width, &r.Height); e != nil {
+			if e = rows.Scan(&r.ID, &r.When, &r.Via, &r.Kind, &r.Output, &r.Prompt, &r.Hash, &r.Width, &r.Height, &r.Provider, &r.Model); e != nil {
 				return nil, e
 			}
 			data = append(data, r)

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"banana-cli/internal/catalog"
 	"banana-cli/internal/local"
 	"context"
 	"encoding/json"
@@ -17,7 +18,7 @@ import (
 	"unicode"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 type app struct {
 	ctx         context.Context
@@ -27,6 +28,9 @@ type app struct {
 	home        string
 	config      local.Config
 	via         string
+	provider    string
+	target      catalog.Provider
+	credential  local.Credential
 	timeout     time.Duration
 	json        bool
 }
@@ -72,8 +76,10 @@ func run(ctx context.Context, args []string, in io.Reader, out, errout io.Writer
 		e = errors.New("已取消本地等待，远端可能继续执行")
 	}
 	msg := clean(e.Error())
-	if k := os.Getenv("GEMINI_API_KEY"); k != "" {
-		msg = strings.ReplaceAll(msg, k, "[已隐藏]")
+	for _, name := range []string{"GEMINI_API_KEY", a.credential.Env} {
+		if k := os.Getenv(name); k != "" {
+			msg = strings.ReplaceAll(msg, k, "[已隐藏]")
+		}
 	}
 	if a.json {
 		_ = json.NewEncoder(errout).Encode(map[string]any{"error": msg, "exit_code": rc})
@@ -108,7 +114,7 @@ func command(use, short string, min, max int, fn func([]string) error) *cobra.Co
 func (a *app) commands() *cobra.Command {
 	root := &cobra.Command{
 		Use: "banana", Short: "在 Windows 上生成和编辑图片", Version: version, SilenceErrors: true, SilenceUsage: true,
-		Long:    "Banana CLI  ·  在 Windows 上生成和编辑图片\n\n默认调用官方 Antigravity CLI。首次使用请运行 banana doctor 和 banana login。\n付费 Gemini API 需要明确确认。两种方式不会自动切换。",
+		Long:    "Banana CLI  ·  在 Windows 上生成和编辑图片\n\n默认调用官方 Antigravity CLI。首次使用请运行 banana doctor 和 banana login。\n用 banana models 查看模型，用 banana provider 管理 Gemini 和 OpenAI Images 服务。API 生图需确认。",
 		Example: "  banana draw \"极光下的雪山\" -o aurora.png --dry-run\n  banana draw \"精细的光学装置示意图\" --ratio 16:9 -o optics.png\n  banana edit optics.png \"把背景变成浅灰色\" -o gray.png\n  banana draw \"蓝色透明图标\" --transparent --via api --yes -o icon.png",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Name() == "version" || cmd.Name() == "help" || cmd.Name() == "completion" {
@@ -129,6 +135,21 @@ func (a *app) commands() *cobra.Command {
 			if a.via != "agy" && a.via != "api" {
 				return bad("--via 只支持 agy 或 api")
 			}
+			if cmd.Flags().Changed("provider") {
+				if cmd.Flags().Changed("via") && a.via != "api" {
+					return bad("--provider 只能搭配 --via api")
+				}
+				a.provider = strings.ToLower(a.provider)
+				a.via = "api"
+			} else {
+				a.provider = a.config.Provider
+			}
+			var ok bool
+			a.target, ok = a.config.Lookup(a.provider)
+			if !ok {
+				return bad("未知 provider，请运行 banana provider list")
+			}
+			a.credential = local.ForProvider(a.home, a.provider, a.target)
 			if !cmd.Flags().Changed("timeout") {
 				a.timeout, _ = time.ParseDuration(a.config.Timeout)
 			}
@@ -143,6 +164,7 @@ func (a *app) commands() *cobra.Command {
 		return bad("参数错误，请查看 %s --help", c.CommandPath())
 	})
 	root.PersistentFlags().StringVar(&a.via, "via", "", "本次使用 agy 或 api，默认 agy")
+	root.PersistentFlags().StringVar(&a.provider, "provider", "", "本次使用指定的 API 服务，等同于选择 --via api")
 	root.PersistentFlags().DurationVar(&a.timeout, "timeout", 5*time.Minute, "单张图超时，例如 3m")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "结构化输出，适合脚本和 Codex")
 	root.AddGroup(&cobra.Group{ID: "image", Title: "图片"}, &cobra.Group{ID: "setup", Title: "配置和诊断"})
@@ -150,7 +172,7 @@ func (a *app) commands() *cobra.Command {
 		c.GroupID = "image"
 		root.AddCommand(c)
 	}
-	for _, c := range []*cobra.Command{a.loginCommand(), a.logoutCommand(), a.doctorCommand(), a.configCommand(),
+	for _, c := range []*cobra.Command{a.loginCommand(), a.logoutCommand(), a.doctorCommand(), a.configCommand(), a.modelsCommand(), a.providerCommand(),
 		command("version", "显示版本", 0, 0, func(_ []string) error { return a.print(map[string]string{"version": version}, "banana "+version) })} {
 		c.GroupID = "setup"
 		root.AddCommand(c)
