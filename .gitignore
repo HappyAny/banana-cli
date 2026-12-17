@@ -1,0 +1,12 @@
+/build/
+/dist/
+/banana.exe
+*.test
+*.db
+*.db-*
+*.dat
+*.log
+.env*
+config.toml
+*.key
+*.pem
